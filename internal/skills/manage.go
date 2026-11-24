@@ -56,6 +56,19 @@ type AgentSkill struct {
 	Installed bool
 }
 
+// CopySkills imports several local skills and keeps going after a bad entry.
+func CopySkills(root string, sources []string) (installed []*Skill, failed []error) {
+	for _, source := range sources {
+		skill, err := CopySkill(root, source)
+		if err != nil {
+			failed = append(failed, fmt.Errorf("%s: %w", filepath.Base(source), err))
+			continue
+		}
+		installed = append(installed, skill)
+	}
+	return installed, failed
+}
+
 // ManagedDir returns Ghost's default skill installation directory.
 func ManagedDir() string {
 	return config.GlobalSkillsDirs()[0]
@@ -287,10 +300,13 @@ func DiscoverAgentSkills(workingDir, managedRoot string) []AgentSkill {
 		{filepath.Join(configHome, "agents", "skills"), "Shared agents"},
 		{filepath.Join(homeDir, ".claude", "skills"), "Claude Code"},
 		{filepath.Join(homeDir, ".codex", "skills"), "Codex"},
+		{filepath.Join(homeDir, ".deepseek", "skills"), "DeepSeek"},
 		{filepath.Join(homeDir, ".hermes", "skills"), "Hermes"},
+		{filepath.Join(homeDir, ".kimi", "skills"), "Kimi"},
 		{filepath.Join(homeDir, ".openclaw", "skills"), "OpenClaw"},
 		{filepath.Join(homeDir, ".opencode", "skills"), "OpenCode"},
 		{filepath.Join(configHome, "opencode", "skills"), "OpenCode"},
+		{filepath.Join(configHome, "deepseek", "skills"), "DeepSeek"},
 		{filepath.Join(configHome, "goose", "skills"), "Goose"},
 		{filepath.Join(homeDir, ".amp", "skills"), "Amp"},
 		{filepath.Join(homeDir, ".kilocode", "skills"), "Kilo Code"},
@@ -303,7 +319,9 @@ func DiscoverAgentSkills(workingDir, managedRoot string) []AgentSkill {
 		{filepath.Join(workingDir, ".agents", "skills"), "Project agents"},
 		{filepath.Join(workingDir, ".claude", "skills"), "Project Claude Code"},
 		{filepath.Join(workingDir, ".codex", "skills"), "Project Codex"},
+		{filepath.Join(workingDir, ".deepseek", "skills"), "Project DeepSeek"},
 		{filepath.Join(workingDir, ".hermes", "skills"), "Project Hermes"},
+		{filepath.Join(workingDir, ".kimi", "skills"), "Project Kimi"},
 		{filepath.Join(workingDir, ".opencode", "skills"), "Project OpenCode"},
 		{filepath.Join(workingDir, ".kilocode", "skills"), "Project Kilo Code"},
 		{filepath.Join(workingDir, ".roo", "skills"), "Project Roo Code"},
@@ -361,14 +379,18 @@ func DiscoverAgentSkills(workingDir, managedRoot string) []AgentSkill {
 
 // CopySkill imports one local skill directory.
 func CopySkill(root, source string) (*Skill, error) {
-	skill, err := Parse(filepath.Join(source, SkillFileName))
+	resolved, err := filepath.EvalSymlinks(source)
+	if err != nil {
+		return nil, err
+	}
+	skill, err := Parse(filepath.Join(resolved, SkillFileName))
 	if err != nil {
 		return nil, err
 	}
 	if err := skill.Validate(); err != nil {
 		return nil, err
 	}
-	if err := copyDir(root, skill.Path, skill.Name); err != nil {
+	if err := copyDir(root, resolved, skill.Name); err != nil {
 		return nil, err
 	}
 	return skill, nil
@@ -644,46 +666,7 @@ func copyDir(root, source, name string) error {
 		return err
 	}
 	defer os.RemoveAll(stage)
-	var total int64
-	err = filepath.WalkDir(source, func(path string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("skill contains a symbolic link: %s", path)
-		}
-		rel, err := filepath.Rel(source, path)
-		if err != nil {
-			return err
-		}
-		if rel == "." {
-			return nil
-		}
-		dest := filepath.Join(stage, rel)
-		if entry.IsDir() {
-			return os.MkdirAll(dest, 0o755)
-		}
-		if !info.Mode().IsRegular() {
-			return nil
-		}
-		total += info.Size()
-		if total > maxSkillBundleSize {
-			return errors.New("skill folder is too large")
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		mode := info.Mode().Perm() & 0o755
-		if mode == 0 {
-			mode = 0o644
-		}
-		return os.WriteFile(dest, data, mode)
-	})
+	err = copyTree(stage, source, make(map[string]struct{}))
 	if err != nil {
 		return err
 	}
@@ -691,4 +674,48 @@ func copyDir(root, source, name string) error {
 		return err
 	}
 	return os.Rename(stage, target)
+}
+
+func copyTree(dest, source string, seen map[string]struct{}) error {
+	resolved, err := filepath.EvalSymlinks(source)
+	if err != nil {
+		return err
+	}
+	if _, ok := seen[resolved]; ok {
+		return fmt.Errorf("skill contains a symlink cycle at %s", source)
+	}
+	seen[resolved] = struct{}{}
+	defer delete(seen, resolved)
+
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		if err := os.MkdirAll(dest, info.Mode().Perm()); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(resolved)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if err := copyTree(filepath.Join(dest, entry.Name()), filepath.Join(resolved, entry.Name()), seen); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	data, err := os.ReadFile(resolved)
+	if err != nil {
+		return err
+	}
+	mode := info.Mode().Perm() & 0o755
+	if mode == 0 {
+		mode = 0o644
+	}
+	return os.WriteFile(dest, data, mode)
 }

@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -41,35 +42,40 @@ const (
 )
 
 type Skills struct {
-	com       *common.Common
-	id        string
-	importing bool
-	view      skillsView
-	items     *list.FilterableList
-	input     textinput.Model
-	help      help.Model
-	query     string
-	status    string
-	loading   bool
-	busy      bool
-	confirm   string
-	detail    *skills.MarketplaceSkill
-	disabled  []string
-	searchFor string
-	searchSeq atomic.Uint64
-	installed []*skills.Skill
-	agents    []skills.AgentSkill
-	keyMap    struct {
-		Select   key.Binding
-		Next     key.Binding
-		Previous key.Binding
-		Tab      key.Binding
-		Delete   key.Binding
-		GitHub   key.Binding
-		Confirm  key.Binding
-		Cancel   key.Binding
-		Install  key.Binding
-		Close    key.Binding
+	com              *common.Common
+	id               string
+	importing        bool
+	view             skillsView
+	items            *list.FilterableList
+	input            textinput.Model
+	help             help.Model
+	query            string
+	status           string
+	loading          bool
+	busy             bool
+	confirm          string
+	importCategory   string
+	importCategories []string
+	marked           map[string]bool
+	detail           *skills.MarketplaceSkill
+	disabled         []string
+	searchFor        string
+	searchSeq        atomic.Uint64
+	installed        []*skills.Skill
+	agents           []skills.AgentSkill
+	keyMap           struct {
+		Select       key.Binding
+		Next         key.Binding
+		Previous     key.Binding
+		Tab          key.Binding
+		Delete       key.Binding
+		GitHub       key.Binding
+		Confirm      key.Binding
+		Cancel       key.Binding
+		Install      key.Binding
+		CategoryPrev key.Binding
+		CategoryNext key.Binding
+		Close        key.Binding
 	}
 }
 
@@ -80,6 +86,7 @@ type skillItem struct {
 	state    string
 	managed  bool
 	imported bool
+	marked   bool
 	t        *styles.Styles
 	match    fuzzy.Match
 	cache    map[int]string
@@ -105,6 +112,7 @@ type skillsChangedMsg struct {
 	disabled  []string
 	update    bool
 	notice    string
+	failures  int
 	err       error
 }
 
@@ -139,6 +147,9 @@ func NewSkills(com *common.Common, importing bool, query string) *Skills {
 	d.input.Focus()
 	d.input.SetValue(query)
 	d.input.Placeholder = "Search installed skills"
+	if importing {
+		d.input.Placeholder = "Filter imported skills"
+	}
 	if d.view == marketplaceView {
 		d.input.Placeholder = "Search skills.sh"
 	} else if d.view == clawHubView {
@@ -159,7 +170,14 @@ func NewSkills(com *common.Common, importing bool, query string) *Skills {
 	d.keyMap.Confirm = key.NewBinding(key.WithKeys("y"), key.WithHelp("y", "confirm"))
 	d.keyMap.Cancel = key.NewBinding(key.WithKeys("n"), key.WithHelp("n", "cancel"))
 	d.keyMap.Install = key.NewBinding(key.WithKeys("i", "I"), key.WithHelp("I", "install"))
+	d.keyMap.CategoryPrev = key.NewBinding(key.WithKeys("left", "shift+tab"), key.WithHelp("←", "category"))
+	d.keyMap.CategoryNext = key.NewBinding(key.WithKeys("right"), key.WithHelp("→", "category"))
 	d.keyMap.Close = CloseKey
+	d.marked = make(map[string]bool)
+	if importing {
+		d.keyMap.Select.SetHelp("enter", "mark")
+		d.keyMap.Tab.SetHelp("tab", "mark")
+	}
 	if cfg := com.Config(); cfg != nil && cfg.Options != nil {
 		d.disabled = slices.Clone(cfg.Options.DisabledSkills)
 	}
@@ -264,6 +282,9 @@ func (d *Skills) HandleMsg(msg tea.Msg) Action {
 	case skillsLoadedMsg:
 		d.loading = false
 		if msg.err != nil {
+			if !d.importing {
+				return ActionCmd{Cmd: util.ReportError(msg.err)}
+			}
 			d.status = msg.err.Error()
 			return nil
 		}
@@ -288,16 +309,18 @@ func (d *Skills) HandleMsg(msg tea.Msg) Action {
 		return nil
 	case skillsChangedMsg:
 		d.busy = false
+		if d.importing && msg.agents != nil {
+			d.setAgentItems(msg.agents)
+		}
 		if msg.err != nil {
-			return ActionCmd{Cmd: reportSkillError(msg.err)}
+			d.status = msg.err.Error()
+			return nil
 		}
 		if msg.update {
 			d.disabled = slices.Clone(msg.disabled)
 		}
 		if d.importing {
-			if msg.agents != nil {
-				d.setAgentItems(msg.agents)
-			} else {
+			if msg.agents == nil {
 				d.setAgentItems(d.agents)
 			}
 		} else if msg.installed != nil {
@@ -310,6 +333,9 @@ func (d *Skills) HandleMsg(msg tea.Msg) Action {
 			d.setInstalledItems(d.installed)
 		}
 		d.status = msg.notice
+		if msg.failures > 0 {
+			d.status = fmt.Sprintf("%s; %d failed", d.status, msg.failures)
+		}
 		return ActionSkillsUpdated{Disabled: slices.Clone(msg.disabled), Update: msg.update, Notice: msg.notice}
 	case tea.KeyPressMsg:
 		return d.handleKey(msg)
@@ -375,6 +401,14 @@ func (d *Skills) handleKey(msg tea.KeyPressMsg) Action {
 			d.items.SelectNext()
 		}
 		d.items.ScrollToSelected()
+	case d.importing && key.Matches(msg, d.keyMap.CategoryPrev):
+		d.changeImportCategory(-1)
+	case d.importing && key.Matches(msg, d.keyMap.CategoryNext):
+		d.changeImportCategory(1)
+	case d.importing && key.Matches(msg, d.keyMap.Tab):
+		return d.toggleImportSelection()
+	case d.importing && key.Matches(msg, d.keyMap.Install):
+		return d.importMarked()
 	case !d.importing && key.Matches(msg, d.keyMap.Tab):
 		d.searchSeq.Add(1)
 		switch d.view {
@@ -403,11 +437,7 @@ func (d *Skills) handleKey(msg tea.KeyPressMsg) Action {
 			return nil
 		}
 		if d.importing {
-			if item.imported {
-				d.status = "Already installed in Ghost"
-				return nil
-			}
-			return d.importSkill(item)
+			return d.toggleImportSelection()
 		}
 		if d.view != installedView {
 			if item.market == nil {
@@ -507,6 +537,90 @@ func (d *Skills) importSkill(item *skillItem) Action {
 			notice: "Imported " + installed.Name,
 		}
 	}}
+}
+
+func (d *Skills) importMarked() Action {
+	sources := make([]string, 0)
+	for _, entry := range d.agents {
+		if d.marked[agentSkillKey(entry)] && !entry.Installed {
+			sources = append(sources, entry.Skill.Path)
+		}
+	}
+	if len(sources) == 0 {
+		d.status = "Mark one or more skills with tab first"
+		return nil
+	}
+
+	d.busy = true
+	d.status = fmt.Sprintf("Importing %d skills...", len(sources))
+	root := skills.ManagedDir()
+	workingDir := d.com.Store().WorkingDir()
+	return ActionCmd{Cmd: func() tea.Msg {
+		installed, failed := skills.CopySkills(root, sources)
+		agents := skills.DiscoverAgentSkills(workingDir, root)
+		if len(installed) == 0 && len(failed) > 0 {
+			return skillsChangedMsg{agents: agents, err: errors.Join(failed...)}
+		}
+		notice := fmt.Sprintf("Imported %d skill", len(installed))
+		if len(installed) != 1 {
+			notice += "s"
+		}
+		return skillsChangedMsg{
+			agents:   agents,
+			notice:   notice,
+			failures: len(failed),
+		}
+	}}
+}
+
+func (d *Skills) toggleImportSelection() Action {
+	item, ok := d.items.SelectedItem().(*skillItem)
+	if !ok {
+		return nil
+	}
+	if item.imported {
+		d.status = "Already installed in Ghost"
+		return nil
+	}
+	item.marked = !item.marked
+	key := item.ID()
+	if item.marked {
+		d.marked[key] = true
+		item.state = "selected for import"
+		d.status = "Marked " + item.skill.Name
+	} else {
+		delete(d.marked, key)
+		item.state = "available to import"
+		d.status = "Unmarked " + item.skill.Name
+	}
+	item.cache = nil
+	return nil
+}
+
+func (d *Skills) changeImportCategory(step int) {
+	if len(d.importCategories) == 0 {
+		return
+	}
+	index := slices.Index(d.importCategories, d.importCategory)
+	if index < 0 {
+		index = 0
+	}
+	index = (index + step + len(d.importCategories)) % len(d.importCategories)
+	d.importCategory = d.importCategories[index]
+	d.setAgentItems(d.agents)
+	d.status = "Category: " + d.importCategory
+}
+
+func agentCategory(agent string) string {
+	agent = strings.TrimPrefix(agent, "Project ")
+	if index := strings.Index(agent, " / "); index >= 0 {
+		agent = agent[:index]
+	}
+	return agent
+}
+
+func agentSkillKey(entry skills.AgentSkill) string {
+	return entry.Skill.Name + "@" + entry.Skill.Path
 }
 
 func (d *Skills) installMarketplace(item *skillItem) Action {
@@ -623,23 +737,52 @@ func (d *Skills) setInstalledItems(found []*skills.Skill) {
 
 func (d *Skills) setAgentItems(found []skills.AgentSkill) {
 	d.agents = found
+	d.refreshImportCategories()
 	items := make([]list.FilterableItem, 0, len(found))
 	for _, entry := range found {
+		if d.importCategory != "All" && agentCategory(entry.Agent) != d.importCategory {
+			continue
+		}
+		key := agentSkillKey(entry)
+		if entry.Installed {
+			delete(d.marked, key)
+		}
 		state := "available to import"
 		if entry.Installed {
 			state = "already imported"
+		} else if d.marked[key] {
+			state = "selected for import"
 		}
 		items = append(items, &skillItem{
 			skill:    entry.Skill,
-			source:   entry.Agent,
+			source:   entry.Agent + " · " + home.Short(entry.Skill.Path),
 			state:    state,
 			imported: entry.Installed,
+			marked:   d.marked[key],
 			t:        d.com.Styles,
 		})
 	}
 	d.items.SetItems(items...)
 	d.items.SetFilter(d.input.Value())
 	d.items.SetSelected(0)
+}
+
+func (d *Skills) refreshImportCategories() {
+	seen := map[string]bool{"All": true}
+	categories := []string{"All"}
+	for _, entry := range d.agents {
+		category := agentCategory(entry.Agent)
+		if category == "" || seen[category] {
+			continue
+		}
+		seen[category] = true
+		categories = append(categories, category)
+	}
+	slices.Sort(categories[1:])
+	d.importCategories = categories
+	if !slices.Contains(categories, d.importCategory) {
+		d.importCategory = "All"
+	}
 }
 
 func (d *Skills) setMarketplaceItems(found []skills.MarketplaceSkill) {
@@ -687,10 +830,6 @@ func compactCount(count int) string {
 	}
 }
 
-func reportSkillError(err error) tea.Cmd {
-	return util.ReportError(err)
-}
-
 func (d *Skills) Cursor() *tea.Cursor {
 	return InputCursor(d.com.Styles, d.input.Cursor())
 }
@@ -703,6 +842,9 @@ func (d *Skills) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	heightOffset := t.Dialog.Title.GetVerticalFrameSize() + titleContentHeight +
 		t.Dialog.InputPrompt.GetVerticalFrameSize() + inputContentHeight +
 		t.Dialog.HelpView.GetVerticalFrameSize() + t.Dialog.View.GetVerticalFrameSize() + 5
+	if d.importing {
+		heightOffset += lipgloss.Height(renderImportCategories(t, d.importCategories, d.importCategory, innerWidth))
+	}
 	d.input.SetWidth(max(0, innerWidth-t.Dialog.InputPrompt.GetHorizontalFrameSize()-1))
 	d.items.SetSize(innerWidth, height-heightOffset)
 	d.help.SetWidth(innerWidth)
@@ -743,7 +885,8 @@ func (d *Skills) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		rc.Help = d.help.View(d)
 	} else if d.importing {
 		rc.Title = "Import Skills"
-		rc.AddPart(t.Dialog.SecondaryText.Render("Choose a skill installed by another coding agent."))
+		rc.AddPart(t.Dialog.SecondaryText.Render("Tab marks a skill · i imports marked skills · arrows change category"))
+		rc.AddPart(renderImportCategories(t, d.importCategories, d.importCategory, innerWidth))
 	} else {
 		rc.Title = "Skills"
 		if d.view == marketplaceView {
@@ -793,13 +936,40 @@ func (d *Skills) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	return cur
 }
 
+func renderImportCategories(t *styles.Styles, categories []string, selected string, width int) string {
+	lines := make([]string, 0, len(categories))
+	parts := make([]string, 0, len(categories))
+	lineWidth := 0
+	for _, category := range categories {
+		label := "  " + category + "  "
+		style := t.Dialog.SecondaryText
+		if category == selected {
+			label = "[ " + category + " ]"
+			style = t.Dialog.SelectedItem
+		}
+		if len(parts) > 0 && lineWidth+lipgloss.Width(label) > width {
+			lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, parts...))
+			parts = nil
+			lineWidth = 0
+		}
+		parts = append(parts, style.Render(label))
+		lineWidth += lipgloss.Width(label)
+	}
+	if len(parts) > 0 {
+		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, parts...))
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (d *Skills) ShortHelp() []key.Binding {
 	if d.detail != nil {
 		back := key.NewBinding(key.WithKeys("esc", "alt+esc"), key.WithHelp("esc", "back"))
 		return []key.Binding{d.keyMap.Install, back}
 	}
 	bindings := []key.Binding{d.keyMap.Previous, d.keyMap.Next, d.keyMap.Select}
-	if !d.importing {
+	if d.importing {
+		bindings = append(bindings, d.keyMap.Tab, d.keyMap.Install, d.keyMap.CategoryPrev, d.keyMap.CategoryNext)
+	} else {
 		bindings = append(bindings, d.keyMap.Tab)
 		if d.view == installedView {
 			bindings = append(bindings, d.keyMap.Delete)
@@ -846,5 +1016,9 @@ func (i *skillItem) Render(width int) string {
 		InfoTextBlurred: i.t.Subtle,
 		InfoTextFocused: i.t.Base,
 	}
-	return renderItem(styles, i.skill.Name, i.state+" · "+i.source, i.focused, width, i.cache, &i.match)
+	name := i.skill.Name
+	if i.marked {
+		name = "✓ " + name
+	}
+	return renderItem(styles, name, i.state+" · "+i.source, i.focused, width, i.cache, &i.match)
 }
