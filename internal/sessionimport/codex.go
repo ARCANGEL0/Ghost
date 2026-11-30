@@ -18,6 +18,7 @@ type codexRecord struct {
 
 type codexPayload struct {
 	ID        string          `json:"id"`
+	CallID    string          `json:"call_id"`
 	Type      string          `json:"type"`
 	Role      string          `json:"role"`
 	Message   string          `json:"message"`
@@ -49,7 +50,7 @@ func codexFile(path string) ([]Message, error) {
 
 	reader := bufio.NewScanner(file)
 	reader.Buffer(make([]byte, 64*1024), maxLineBytes)
-	var imported []Message
+	var importedMessages []Message
 	var totalBytes int
 	for reader.Scan() {
 		line := reader.Bytes()
@@ -67,44 +68,50 @@ func codexFile(path string) ([]Message, error) {
 			continue
 		}
 
-		var role, body string
+		var imported Message
 		switch {
 		case record.Type == "event_msg" && payload.Type == "user_message":
-			role, body = "user", payload.Message
+			imported = Message{Role: "user", Text: payload.Message}
 		case record.Type == "response_item" && payload.Type == "message":
 			if payload.Role == "user" || payload.Role == "assistant" {
-				role, body = payload.Role, codexText(payload.Content)
+				imported = Message{Role: payload.Role, Text: codexText(payload.Content)}
 			}
 		case record.Type == "response_item" && payload.Type == "function_call":
-			role = "assistant"
-			body = "Tool call: " + payload.Name + "\n" + string(payload.Arguments)
+			callID := payload.CallID
+			if callID == "" {
+				callID = payload.ID
+			}
+			imported = Message{Role: "assistant", ToolCalls: []ToolCall{{ID: callID, Name: payload.Name, Input: string(payload.Arguments)}}}
 		case record.Type == "response_item" && payload.Type == "function_call_output":
-			role = "assistant"
-			body = "Tool result:\n" + payload.Output
+			callID := payload.CallID
+			if callID == "" {
+				callID = payload.ID
+			}
+			imported = Message{Role: "tool", ToolResults: []ToolResult{{ID: callID, Content: payload.Output}}}
 		}
 
-		body = strings.TrimSpace(body)
-		if role == "" || body == "" {
+		imported.Text = strings.TrimSpace(imported.Text)
+		if imported.Role == "" || (imported.Text == "" && len(imported.ToolCalls) == 0 && len(imported.ToolResults) == 0) {
 			continue
 		}
-		if len(body) > maxMessageBytes {
-			body = body[:maxMessageBytes] + "\n[message shortened during import]"
+		if len(imported.Text) > maxMessageBytes {
+			imported.Text = imported.Text[:maxMessageBytes] + "\n[message shortened during import]"
 		}
-		if len(imported) > 0 && imported[len(imported)-1].Role == role && imported[len(imported)-1].Text == body {
+		if len(importedMessages) > 0 && importedMessages[len(importedMessages)-1].Role == imported.Role && importedMessages[len(importedMessages)-1].Text == imported.Text && len(imported.ToolCalls) == 0 && len(imported.ToolResults) == 0 {
 			continue
 		}
-		imported = append(imported, Message{Role: role, Text: body})
-		if len(imported) > maxMessages {
+		importedMessages = append(importedMessages, imported)
+		if len(importedMessages) > maxMessages {
 			return nil, errors.New("Codex session has too many messages to import")
 		}
 	}
 	if err := reader.Err(); err != nil {
 		return nil, fmt.Errorf("read Codex session: %w", err)
 	}
-	if len(imported) == 0 {
+	if len(importedMessages) == 0 {
 		return nil, errors.New("Codex session contains no importable messages")
 	}
-	return imported, nil
+	return importedMessages, nil
 }
 
 func findCodexSession(id string) (string, error) {

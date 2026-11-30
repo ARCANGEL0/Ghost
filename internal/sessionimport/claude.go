@@ -21,8 +21,23 @@ const (
 var sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 type Message struct {
-	Role string
-	Text string
+	Role        string
+	Text        string
+	ToolCalls   []ToolCall
+	ToolResults []ToolResult
+}
+
+type ToolCall struct {
+	ID    string
+	Name  string
+	Input string
+}
+
+type ToolResult struct {
+	ID      string
+	Name    string
+	Content string
+	IsError bool
 }
 
 type claudeRecord struct {
@@ -36,12 +51,14 @@ type claudeRecord struct {
 }
 
 type contentBlock struct {
-	Type    string          `json:"type"`
-	Text    string          `json:"text"`
-	Name    string          `json:"name"`
-	Input   json.RawMessage `json:"input"`
-	Content json.RawMessage `json:"content"`
-	IsError bool            `json:"is_error"`
+	Type      string          `json:"type"`
+	ID        string          `json:"id"`
+	ToolUseID string          `json:"tool_use_id"`
+	Text      string          `json:"text"`
+	Name      string          `json:"name"`
+	Input     json.RawMessage `json:"input"`
+	Content   json.RawMessage `json:"content"`
+	IsError   bool            `json:"is_error"`
 }
 
 func Claude(id string) ([]Message, error) {
@@ -82,14 +99,20 @@ func claudeFile(path string) ([]Message, error) {
 			continue
 		}
 
-		text := strings.TrimSpace(readContent(record.Message.Content, 0))
-		if text == "" {
+		text, calls, results := readMessageContent(record.Message.Content, 0)
+		text = strings.TrimSpace(text)
+		if text == "" && len(calls) == 0 && len(results) == 0 {
 			continue
 		}
 		if len(text) > maxMessageBytes {
 			text = text[:maxMessageBytes] + "\n[message shortened during import]"
 		}
-		imported = append(imported, Message{Role: role, Text: text})
+		if text != "" || len(calls) > 0 {
+			imported = append(imported, Message{Role: role, Text: text, ToolCalls: calls})
+		}
+		for _, result := range results {
+			imported = append(imported, Message{Role: "tool", ToolResults: []ToolResult{result}})
+		}
 		if len(imported) > maxMessages {
 			return nil, errors.New("Claude Code session has too many messages to import")
 		}
@@ -226,4 +249,36 @@ func readContent(raw json.RawMessage, depth int) string {
 		}
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+func readMessageContent(raw json.RawMessage, depth int) (string, []ToolCall, []ToolResult) {
+	if depth > 4 || len(raw) == 0 {
+		return "", nil, nil
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return text, nil, nil
+	}
+	var blocks []contentBlock
+	if json.Unmarshal(raw, &blocks) != nil {
+		return "", nil, nil
+	}
+
+	var texts []string
+	var calls []ToolCall
+	var results []ToolResult
+	for _, block := range blocks {
+		switch block.Type {
+		case "text":
+			if block.Text != "" {
+				texts = append(texts, block.Text)
+			}
+		case "tool_use":
+			calls = append(calls, ToolCall{ID: block.ID, Name: block.Name, Input: strings.TrimSpace(string(block.Input))})
+		case "tool_result":
+			resultText := strings.TrimSpace(readContent(block.Content, depth+1))
+			results = append(results, ToolResult{ID: block.ToolUseID, Content: resultText, IsError: block.IsError})
+		}
+	}
+	return strings.Join(texts, "\n\n"), calls, results
 }

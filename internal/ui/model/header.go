@@ -39,8 +39,7 @@ func newHeader(com *common.Common) *header {
 		com: com,
 	}
 	t := com.Styles
-	h.compactLogo = t.Header.Charm.Render("Ghost") + " " +
-		styles.ApplyBoldForegroundGrad(t, "GHOST", t.Secondary, t.Primary) + " "
+	h.compactLogo = styles.ApplyBoldForegroundGrad(t, "GHOST", t.Secondary, t.Primary) + " "
 	return h
 }
 
@@ -124,10 +123,33 @@ func renderHeaderDetails(
 	}
 
 	agentCfg := com.Config().Agents[config.AgentCoder]
+	modelCfg, hasModel := com.Config().Models[agentCfg.Model]
 	model := com.Config().GetModelByType(agentCfg.Model)
-	percentage := (float64(session.CompletionTokens+session.PromptTokens) / float64(model.ContextWindow)) * 100
-	formattedPercentage := t.Header.Percentage.Render(fmt.Sprintf("%d%%", int(percentage)))
-	parts = append(parts, formattedPercentage)
+	modelName := modelCfg.Model
+	if model != nil && model.Name != "" {
+		modelName = model.Name
+	}
+	providerName := modelCfg.Provider
+	if provider, ok := com.Config().Providers.Get(modelCfg.Provider); ok && provider.Name != "" {
+		providerName = provider.Name
+	}
+	if !hasModel {
+		modelName = "unknown"
+		providerName = "unknown"
+	}
+	parts = append(parts,
+		t.Header.WorkingDir.Render("Active model: ")+t.Header.Percentage.Render(modelName),
+		t.Header.WorkingDir.Render("Provider: ")+t.Header.Percentage.Render(providerName),
+	)
+	contextWindow := int64(0)
+	if model != nil {
+		contextWindow = model.ContextWindow
+	}
+	percentage := 0
+	if contextWindow > 0 {
+		percentage = int((float64(session.CompletionTokens+session.PromptTokens) / float64(contextWindow)) * 100)
+	}
+	parts = append(parts, t.Header.WorkingDir.Render("Context window: ")+t.Header.Percentage.Render(fmt.Sprintf("%d%%", percentage)))
 
 	const keystroke = "ctrl+d"
 	if detailsOpen {

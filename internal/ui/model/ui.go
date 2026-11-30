@@ -4332,10 +4332,27 @@ func (m *UI) importExternalSession(source, reference string) tea.Cmd {
 		}
 		for _, item := range result.Messages {
 			role := message.User
-			parts := []message.ContentPart{message.TextContent{Text: item.Text}}
+			parts := make([]message.ContentPart, 0, 1+len(item.ToolCalls)+len(item.ToolResults))
+			if item.Text != "" {
+				parts = append(parts, message.TextContent{Text: item.Text})
+			}
 			if item.Role == "assistant" {
 				role = message.Assistant
-				parts = append(parts, message.Finish{Reason: message.FinishReasonEndTurn})
+				for _, call := range item.ToolCalls {
+					parts = append(parts, message.ToolCall{ID: call.ID, Name: call.Name, Input: call.Input, Finished: true})
+				}
+				if len(item.ToolCalls) == 0 {
+					parts = append(parts, message.Finish{Reason: message.FinishReasonEndTurn})
+				}
+			}
+			if item.Role == "tool" {
+				role = message.Tool
+				for _, result := range item.ToolResults {
+					parts = append(parts, message.ToolResult{ToolCallID: result.ID, Name: result.Name, Content: result.Content, IsError: result.IsError})
+				}
+			}
+			if len(parts) == 0 {
+				continue
 			}
 			if _, err := m.com.App.Messages.Create(ctx, newSession.ID, message.CreateMessageParams{
 				Role:     role,

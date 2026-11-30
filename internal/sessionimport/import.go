@@ -207,6 +207,9 @@ func firstString(value map[string]any, keys ...string) string {
 func parseExport(data []byte) ([]Message, string, error) {
 	var root map[string]json.RawMessage
 	if err := json.Unmarshal(data, &root); err != nil {
+		if messages, lineErr := parseJSONLines(data); lineErr == nil {
+			return messages, "", nil
+		}
 		return nil, "", err
 	}
 	var info map[string]json.RawMessage
@@ -217,6 +220,9 @@ func parseExport(data []byte) ([]Message, string, error) {
 	}
 	var rawMessages []json.RawMessage
 	if err := json.Unmarshal(root["messages"], &rawMessages); err != nil {
+		if messages, lineErr := parseJSONLines(data); lineErr == nil {
+			return messages, title, nil
+		}
 		return nil, "", errors.New("export did not contain a message list")
 	}
 	messages := make([]Message, 0, len(rawMessages))
@@ -231,24 +237,37 @@ func parseExport(data []byte) ([]Message, string, error) {
 		if role == "" {
 			role = rawString(item["role"])
 		}
+		if role == "" {
+			role = rawString(item["type"])
+		}
 		if role != "user" && role != "assistant" {
 			continue
 		}
-		text := rawString(item["content"])
+		text := rawString(item["text"])
+		var calls []ToolCall
+		var results []ToolResult
 		if text == "" {
-			text = exportParts(item["parts"])
+			text = rawString(item["content"])
 		}
 		if text == "" {
-			text = exportParts(item["content"])
+			text, calls, results = exportMessageParts(item["parts"])
+		}
+		if text == "" && len(calls) == 0 && len(results) == 0 {
+			text, calls, results = exportMessageParts(item["content"])
 		}
 		text = strings.TrimSpace(text)
-		if text == "" {
+		if text == "" && len(calls) == 0 && len(results) == 0 {
 			continue
 		}
 		if len(text) > maxMessageBytes {
 			text = text[:maxMessageBytes] + "\n[message shortened during import]"
 		}
-		messages = append(messages, Message{Role: role, Text: text})
+		if text != "" || len(calls) > 0 {
+			messages = append(messages, Message{Role: role, Text: text, ToolCalls: calls})
+		}
+		for _, result := range results {
+			messages = append(messages, Message{Role: "tool", ToolResults: []ToolResult{result}})
+		}
 		if len(messages) > maxMessages {
 			return nil, "", errors.New("session has too many messages to import")
 		}
@@ -259,26 +278,62 @@ func parseExport(data []byte) ([]Message, string, error) {
 	return messages, title, nil
 }
 
-func exportParts(raw json.RawMessage) string {
+func exportMessageParts(raw json.RawMessage) (string, []ToolCall, []ToolResult) {
 	var parts []map[string]json.RawMessage
 	if json.Unmarshal(raw, &parts) != nil {
-		return ""
+		return "", nil, nil
 	}
-	var out []string
+	var text []string
+	var calls []ToolCall
+	var results []ToolResult
 	for _, part := range parts {
 		switch rawString(part["type"]) {
 		case "text", "input_text", "output_text":
-			if text := rawString(part["text"]); text != "" {
-				out = append(out, text)
+			if value := rawString(part["text"]); value != "" {
+				text = append(text, value)
 			}
 		case "tool", "tool_use", "tool_call":
 			name := rawString(part["name"])
+			id := rawString(part["id"])
+			if id == "" {
+				id = rawString(part["callID"])
+			}
+			input := part["input"]
+			var state map[string]json.RawMessage
+			_ = json.Unmarshal(part["state"], &state)
+			if len(input) == 0 {
+				input = state["input"]
+			}
 			if name != "" {
-				out = append(out, "Tool call: "+name)
+				calls = append(calls, ToolCall{ID: id, Name: name, Input: strings.TrimSpace(string(input))})
+			}
+			output := rawString(part["output"])
+			if output == "" {
+				output = rawString(state["output"])
+			}
+			if output == "" {
+				output = exportStateContent(state["content"])
+			}
+			if output != "" || rawString(state["status"]) == "error" {
+				results = append(results, ToolResult{ID: id, Name: name, Content: output, IsError: rawString(state["status"]) == "error"})
 			}
 		}
 	}
-	return strings.Join(out, "\n")
+	return strings.Join(text, "\n"), calls, results
+}
+
+func exportStateContent(raw json.RawMessage) string {
+	var parts []map[string]json.RawMessage
+	if json.Unmarshal(raw, &parts) != nil {
+		return rawString(raw)
+	}
+	var text []string
+	for _, part := range parts {
+		if value := rawString(part["text"]); value != "" {
+			text = append(text, value)
+		}
+	}
+	return strings.Join(text, "\n")
 }
 
 func importFile(path string) (Result, error) {
@@ -323,6 +378,9 @@ func parseJSONLines(data []byte) ([]Message, error) {
 			return nil, errors.New("not JSON lines")
 		}
 		role := rawString(item["role"])
+		if role == "" {
+			role = rawString(item["type"])
+		}
 		text := rawString(item["text"])
 		if text == "" {
 			text = rawString(item["content"])

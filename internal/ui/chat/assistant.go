@@ -3,6 +3,7 @@ package chat
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -211,11 +212,17 @@ func (a *AssistantMessageItem) renderMarkdown(content string, width int) string 
 }
 
 func (a *AssistantMessageItem) renderSpinning() string {
+	label := "Working"
 	if a.message.IsThinking() {
-		a.anim.SetLabel("Thinking")
+		label = "Thinking"
 	} else if a.message.IsSummaryMessage {
-		a.anim.SetLabel("Summarizing")
+		label = "Summarizing"
 	}
+	elapsed := time.Since(time.Unix(a.message.CreatedAt, 0)).Round(time.Second)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	a.anim.SetLabel(fmt.Sprintf("%s (%s)", label, elapsed))
 	return a.anim.Render()
 }
 
