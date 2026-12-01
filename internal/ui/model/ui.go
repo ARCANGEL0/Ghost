@@ -1460,6 +1460,13 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		}
 		cmds = append(cmds, m.openEditor(m.textarea.Value()))
 		m.dialog.CloseDialog(dialog.CommandsID)
+	case dialog.ActionOpenOpenCode:
+		if m.isAgentBusy() {
+			cmds = append(cmds, util.ReportWarn("Agent is working, please wait..."))
+			break
+		}
+		cmds = append(cmds, m.openOpenCode(""))
+		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionToggleCompactMode:
 		cmds = append(cmds, m.toggleCompactMode())
 		m.dialog.CloseDialog(dialog.CommandsID)
@@ -2898,6 +2905,32 @@ func (m *UI) openEditor(value string) tea.Cmd {
 	})
 }
 
+func (m *UI) openOpenCode(args string) tea.Cmd {
+	path, err := exec.LookPath("opencode")
+	if err != nil {
+		return util.ReportError(fmt.Errorf("OpenCode CLI is required: %w", err))
+	}
+
+	cmdArgs := []string{}
+	fields := strings.Fields(args)
+	if len(fields) > 0 && fields[0] == "run" {
+		prompt := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(args), fields[0]))
+		if prompt == "" {
+			return util.ReportWarn("Usage: /opencode run <prompt>")
+		}
+		cmdArgs = []string{"run", "--model", "opencode/big-pickle", "--auto", prompt}
+	}
+
+	cmd := exec.Command(path, cmdArgs...)
+	cmd.Dir = m.com.Store().WorkingDir()
+	return tea.ExecProcess(cmd, func(err error) tea.Msg {
+		if err != nil {
+			return util.ReportError(fmt.Errorf("OpenCode exited: %w", err))
+		}
+		return util.NewInfoMsg("OpenCode session closed")
+	})
+}
+
 // setEditorPrompt configures the textarea prompt function based on whether
 // yolo mode is enabled.
 func (m *UI) setEditorPrompt(yolo bool) {
@@ -4170,6 +4203,11 @@ func (m *UI) handleSlashCommand(cmd string, args string) tea.Cmd {
 			return tea.Batch(cmds...)
 		}
 		return m.openEditor(m.textarea.Value())
+	case "opencode":
+		if m.isAgentBusy() {
+			return util.ReportWarn("Agent is working, please wait...")
+		}
+		return m.openOpenCode(args)
 	case "thinking":
 		return m.handleThinkingToggle()
 	case "username":

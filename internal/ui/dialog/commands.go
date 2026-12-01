@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"os"
+	"os/exec"
 	"strings"
 
 	"charm.land/bubbles/v2/help"
@@ -496,6 +497,9 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	// antipattern.
 	if os.Getenv("EDITOR") != "" {
 		commands = append(commands, NewCommandItem(c.com.Styles, "open_external_editor", "Open External Editor", "ctrl+o", ActionExternalEditor{}))
+	}
+	if _, err := exec.LookPath("opencode"); err == nil {
+		commands = append(commands, NewCommandItem(c.com.Styles, "open_opencode", "OpenCode Terminal", "", ActionOpenOpenCode{}))
 	}
 
 	// Add Docker MCP command if available and not already enabled.
