@@ -3135,6 +3135,24 @@ func (m *UI) hasSession() bool {
 	return m.session != nil && m.session.ID != ""
 }
 
+// SessionID returns the ID of the current session, or an empty string when no
+// session is active.
+func (m *UI) SessionID() string {
+	if m.session == nil {
+		return ""
+	}
+	return m.session.ID
+}
+
+// SessionTitle returns the title of the current session, or an empty string
+// when no session is active.
+func (m *UI) SessionTitle() string {
+	if m.session == nil {
+		return ""
+	}
+	return m.session.Title
+}
+
 // mimeOf detects the MIME type of the given content.
 func mimeOf(content []byte) string {
 	mimeBufferSize := min(512, len(content))

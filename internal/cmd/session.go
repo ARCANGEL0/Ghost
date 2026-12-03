@@ -207,30 +207,54 @@ type sessionMutationResult struct {
 	Renamed bool   `json:"renamed,omitempty"`
 }
 
-// resolveSessionID resolves a session ID that can be a UUID, full hash, or hash prefix.
-// Returns an error if the prefix is ambiguous (matches multiple sessions).
+// resolveSessionID resolves a session that can be identified by UUID, full
+// hash, hash prefix, or title (exact or prefix). Returns an error if the
+// query is ambiguous (matches multiple sessions).
 func resolveSessionID(ctx context.Context, svc session.Service, id string) (session.Session, error) {
+	query := strings.TrimSpace(id)
+	if query == "" {
+		return session.Session{}, errors.New("session ID or name is required")
+	}
+
 	// Try direct UUID lookup first
-	if s, err := svc.Get(ctx, id); err == nil {
+	if s, err := svc.Get(ctx, query); err == nil {
 		return s, nil
 	}
 
-	// List all sessions and check for hash matches
+	// List all sessions and check for hash and title matches
 	sessions, err := svc.List(ctx)
 	if err != nil {
 		return session.Session{}, err
 	}
 
+	lowerQuery := strings.ToLower(query)
 	var matches []session.Session
+	seen := make(map[string]struct{})
+	addMatch := func(s session.Session) {
+		if _, ok := seen[s.ID]; ok {
+			return
+		}
+		seen[s.ID] = struct{}{}
+		matches = append(matches, s)
+	}
+
 	for _, s := range sessions {
 		hash := session.HashID(s.ID)
-		if hash == id || strings.HasPrefix(hash, id) {
-			matches = append(matches, s)
+		if hash == query || strings.HasPrefix(hash, query) {
+			addMatch(s)
+			continue
+		}
+		title := strings.ToLower(strings.TrimSpace(s.Title))
+		if title == "" {
+			continue
+		}
+		if title == lowerQuery || strings.HasPrefix(title, lowerQuery) {
+			addMatch(s)
 		}
 	}
 
 	if len(matches) == 0 {
-		return session.Session{}, fmt.Errorf("session not found: %s", id)
+		return session.Session{}, fmt.Errorf("session not found: %s", query)
 	}
 
 	if len(matches) == 1 {
@@ -239,7 +263,7 @@ func resolveSessionID(ctx context.Context, svc session.Service, id string) (sess
 
 	// Ambiguous - show matches like Git does
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "session ID '%s' is ambiguous. Matches:\n\n", id)
+	fmt.Fprintf(&sb, "session '%s' is ambiguous. Matches:\n\n", query)
 	for _, m := range matches {
 		hash := session.HashID(m.ID)
 		created := time.Unix(m.CreatedAt, 0).Format("2006-01-02")
@@ -248,7 +272,7 @@ func resolveSessionID(ctx context.Context, svc session.Service, id string) (sess
 		title = ansi.Truncate(title, 50, "…")
 		fmt.Fprintf(&sb, "  %s... %q (created %s)\n", hash[:12], title, created)
 	}
-	sb.WriteString("\nUse more characters or the full hash")
+	sb.WriteString("\nUse more characters, the full hash, or the exact title")
 	return session.Session{}, errors.New(sb.String())
 }
 

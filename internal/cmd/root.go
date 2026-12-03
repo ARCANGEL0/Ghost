@@ -27,6 +27,7 @@ import (
 	"github.com/swadhinbiswas/ghost/internal/db"
 	"github.com/swadhinbiswas/ghost/internal/event"
 	"github.com/swadhinbiswas/ghost/internal/projects"
+	"github.com/swadhinbiswas/ghost/internal/session"
 	"github.com/swadhinbiswas/ghost/internal/ui/common"
 	ui "github.com/swadhinbiswas/ghost/internal/ui/model"
 	"github.com/swadhinbiswas/ghost/internal/version"
@@ -48,6 +49,7 @@ func init() {
 
 	rootCmd.AddCommand(
 		runCmd,
+		resumeCmd,
 		dirsCmd,
 		projectsCmd,
 		updateProvidersCmd,
@@ -88,6 +90,9 @@ Ghost --data-dir /path/to/custom/.ghost
 # Continue a previous session
 Ghost --session {session-id}
 
+# Resume a session by hash or title
+Ghost resume a1b2c3d4e5f6
+
 # Continue the most recent session
 Ghost --continue
   `,
@@ -98,44 +103,97 @@ Ghost --continue
 		}
 		sessionID, _ := cmd.Flags().GetString("session")
 		continueLast, _ := cmd.Flags().GetBool("continue")
+		return runInteractive(cmd, sessionID, continueLast)
+	},
+}
 
-		app, err := setupAppWithProgressBar(cmd)
+// runInteractive launches the terminal UI, optionally resuming an existing
+// session, and prints a farewell with resume instructions when it exits.
+func runInteractive(cmd *cobra.Command, sessionID string, continueLast bool) error {
+	application, err := setupAppWithProgressBar(cmd)
+	if err != nil {
+		return err
+	}
+	defer application.Shutdown()
+
+	// Resolve session ID if provided (UUID, hash, hash prefix, or title).
+	if sessionID != "" {
+		sess, err := resolveSessionID(cmd.Context(), application.Sessions, sessionID)
 		if err != nil {
 			return err
 		}
-		defer app.Shutdown()
+		sessionID = sess.ID
+	}
 
-		// Resolve session ID if provided
-		if sessionID != "" {
-			sess, err := resolveSessionID(cmd.Context(), app.Sessions, sessionID)
-			if err != nil {
-				return err
-			}
-			sessionID = sess.ID
-		}
+	event.AppInitialized()
 
-		event.AppInitialized()
+	// Set up the TUI.
+	var env uv.Environ = os.Environ()
 
-		// Set up the TUI.
-		var env uv.Environ = os.Environ()
+	com := common.DefaultCommon(application)
+	model := ui.New(com, sessionID, continueLast)
 
-		com := common.DefaultCommon(app)
-		model := ui.New(com, sessionID, continueLast)
+	program := tea.NewProgram(
+		model,
+		tea.WithEnvironment(env),
+		tea.WithContext(cmd.Context()),
+		tea.WithFilter(ui.MouseEventFilter), // Filter mouse events based on focus state
+	)
+	go application.Subscribe(program)
 
-		program := tea.NewProgram(
-			model,
-			tea.WithEnvironment(env),
-			tea.WithContext(cmd.Context()),
-			tea.WithFilter(ui.MouseEventFilter), // Filter mouse events based on focus state
-		)
-		go app.Subscribe(program)
+	if _, err := program.Run(); err != nil {
+		event.Error(err)
+		slog.Error("TUI run error", "error", err)
+		return errors.New("Ghost crashed. If metrics are enabled, we were notified about it. If you'd like to report it, please copy the stacktrace above and open an issue at https://github.com/swadhinbiswas/ghost/issues/new?template=bug.yml") //nolint:staticcheck
+	}
 
-		if _, err := program.Run(); err != nil {
-			event.Error(err)
-			slog.Error("TUI run error", "error", err)
-			return errors.New("Ghost crashed. If metrics are enabled, we were notified about it. If you'd like to report it, please copy the stacktrace above and open an issue at https://github.com/swadhinbiswas/ghost/issues/new?template=bug.yml") //nolint:staticcheck
-		}
-		return nil
+	printGoodbye(model.SessionID(), model.SessionTitle())
+	return nil
+}
+
+// printGoodbye prints a farewell message with instructions for resuming the
+// session that was just closed.
+func printGoodbye(sessionID, sessionTitle string) {
+	byeStyle := lipgloss.NewStyle().Foreground(charmtone.Dolly).Bold(true)
+	labelStyle := lipgloss.NewStyle().Foreground(charmtone.Damson)
+	cmdStyle := lipgloss.NewStyle().Foreground(charmtone.Malibu).Bold(true)
+
+	if sessionID == "" {
+		fmt.Fprintf(os.Stdout, "\n%s Thanks for using Ghost.\n", byeStyle.Render("Bye!"))
+		return
+	}
+
+	hash := session.HashID(sessionID)
+	if len(hash) > 12 {
+		hash = hash[:12]
+	}
+
+	title := strings.ReplaceAll(strings.TrimSpace(sessionTitle), "\n", " ")
+	var titleLine string
+	if title != "" {
+		titleLine = "  " + labelStyle.Render("("+ansi.Truncate(title, 60, "…")+")")
+	}
+
+	fmt.Fprintf(os.Stdout, "\n%s Thanks for using Ghost.\n\n", byeStyle.Render("Bye!"))
+	fmt.Fprintf(os.Stdout, "%s\n", labelStyle.Render("Resume this session anytime with:"))
+	fmt.Fprintf(os.Stdout, "  %s%s\n\n", cmdStyle.Render("ghost resume "+hash), titleLine)
+}
+
+var resumeCmd = &cobra.Command{
+	Use:     "resume <session-id-or-name>",
+	Aliases: []string{"r"},
+	Short:   "Resume a previous session by ID or name",
+	Long:    "Resume a previous session. The identifier can be a session UUID, hash, hash prefix, or the session title.",
+	Args:    cobra.ExactArgs(1),
+	Example: `
+# Resume by short session hash
+Ghost resume a1b2c3d4e5f6
+
+# Resume by session title
+Ghost resume "Fix login redirect loop"
+`,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runInteractive(cmd, args[0], false)
 	},
 }
 
