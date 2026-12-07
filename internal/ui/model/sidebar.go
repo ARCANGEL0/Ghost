@@ -117,7 +117,7 @@ func (m *UI) drawSidebar(scr uv.Screen, area uv.Rectangle) {
 	if m.session.Shared {
 		blocks = append(blocks, t.Subtle.Render("shared"))
 	}
-	blocks = append(blocks, "", cwd, "", m.modelInfo(width), "")
+	blocks = append(blocks, "", cwd, "", t.Muted.Render("Mode: ")+m.modeIndicator(), "", m.modelInfo(width), "")
 
 	sidebarHeader := lipgloss.JoinVertical(
 		lipgloss.Left,

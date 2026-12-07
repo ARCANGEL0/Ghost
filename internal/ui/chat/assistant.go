@@ -24,6 +24,15 @@ const maxCollapsedThinkingHeight = 10
 // AssistantMessageItem represents an assistant message in the chat UI.
 //
 // This item includes thinking, and the content but does not include the tool calls.
+type RetryStatus struct {
+	ErrorTitle   string
+	ErrorDetails string
+	Attempt      int
+	MaxAttempts  int
+	StartedAt    time.Time
+	RetryAt      time.Time
+}
+
 type AssistantMessageItem struct {
 	*highlightableMessageItem
 	*cachedMessageItem
@@ -32,6 +41,7 @@ type AssistantMessageItem struct {
 	message           *message.Message
 	sty               *styles.Styles
 	anim              *anim.Anim
+	retry             *RetryStatus
 	thinkingExpanded  bool
 	thinkingBoxHeight int // Tracks the rendered thinking box height for click detection.
 }
@@ -83,7 +93,9 @@ func (a *AssistantMessageItem) RawRender(width int) string {
 	cappedWidth := cappedMessageWidth(width)
 
 	var spinner string
-	if a.isSpinning() {
+	if a.retry != nil {
+		spinner = a.renderRetry(cappedWidth)
+	} else if a.isSpinning() {
 		spinner = a.renderSpinning()
 	}
 
@@ -218,12 +230,11 @@ func (a *AssistantMessageItem) renderSpinning() string {
 	} else if a.message.IsSummaryMessage {
 		label = "Summarizing"
 	}
-	elapsed := time.Since(time.Unix(a.message.CreatedAt, 0)).Round(time.Second)
+	elapsed := time.Since(time.Unix(a.message.CreatedAt, 0))
 	if elapsed < 0 {
 		elapsed = 0
 	}
-	a.anim.SetLabel(fmt.Sprintf("%s (%s)", label, elapsed))
-	return a.anim.Render()
+	return renderWorkingStatus(a.sty, label, elapsed)
 }
 
 // renderError renders an error message.
@@ -232,17 +243,66 @@ func (a *AssistantMessageItem) renderError(width int) string {
 	errTag := a.sty.Chat.Message.ErrorTag.Render("ERROR")
 	truncated := ansi.Truncate(finishPart.Message, width-2-lipgloss.Width(errTag), "...")
 	title := fmt.Sprintf("%s %s", errTag, a.sty.Chat.Message.ErrorTitle.Render(truncated))
-	details := a.sty.Chat.Message.ErrorDetails.Width(width - 2).Render(finishPart.Details)
+	detailText := prettyErrorDetail(finishPart.Details, finishPart.Message)
+	if detailText == "" {
+		return title
+	}
+	details := a.sty.Chat.Message.ErrorDetails.Width(width - 2).Render(detailText)
 	return fmt.Sprintf("%s\n\n%s", title, details)
+}
+
+func (a *AssistantMessageItem) renderRetry(width int) string {
+	return a.renderRetryAt(width, time.Now())
+}
+
+func (a *AssistantMessageItem) renderRetryAt(width int, now time.Time) string {
+	status := a.retry
+	errTag := a.sty.Chat.Message.ErrorTag.Render("ERROR")
+	errorTitle := status.ErrorTitle
+	if errorTitle == "" {
+		errorTitle = "Provider Error"
+	}
+	truncated := ansi.Truncate(errorTitle, width-2-lipgloss.Width(errTag), "...")
+	title := fmt.Sprintf("%s %s", errTag, a.sty.Chat.Message.ErrorTitle.Render(truncated))
+	parts := []string{title}
+	if details := prettyErrorDetail(status.ErrorDetails, errorTitle); details != "" {
+		parts = append(parts, a.sty.Chat.Message.ErrorDetails.Width(width-2).Render(details))
+	}
+	seconds := retryRemainingSeconds(status.RetryAt, now)
+	label := fmt.Sprintf("Trying again in %ds... (%d/%d)", seconds, status.Attempt, status.MaxAttempts)
+	parts = append(parts, renderAnimatedStatus(a.sty, label, now.Sub(status.StartedAt)))
+	return strings.Join(parts, "\n")
+}
+
+func retryRemainingSeconds(retryAt, now time.Time) int {
+	remaining := retryAt.Sub(now)
+	if remaining <= 0 {
+		return 0
+	}
+	return int((remaining + time.Second - 1) / time.Second)
 }
 
 // isSpinning returns true if the assistant message is still generating.
 func (a *AssistantMessageItem) isSpinning() bool {
+	if a.retry != nil {
+		return true
+	}
 	isThinking := a.message.IsThinking()
 	isFinished := a.message.IsFinished()
 	hasContent := strings.TrimSpace(a.message.Content().Text) != ""
 	hasToolCalls := len(a.message.ToolCalls()) > 0
 	return (isThinking || !isFinished) && !hasContent && !hasToolCalls
+}
+
+func (a *AssistantMessageItem) SetRetryStatus(status RetryStatus) tea.Cmd {
+	a.retry = &status
+	a.clearCache()
+	return a.StartAnimation()
+}
+
+func (a *AssistantMessageItem) ClearRetryStatus() {
+	a.retry = nil
+	a.clearCache()
 }
 
 // SetMessage is used to update the underlying message.

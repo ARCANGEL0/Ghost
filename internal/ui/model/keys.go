@@ -21,6 +21,9 @@ type KeyMap struct {
 		// History navigation
 		HistoryPrev key.Binding
 		HistoryNext key.Binding
+		PageUp      key.Binding
+		PageDown    key.Binding
+		MoveToEnd   key.Binding
 	}
 
 	Chat struct {
@@ -56,6 +59,7 @@ type KeyMap struct {
 		ClearHighlight key.Binding
 		Expand         key.Binding
 		CycleModel     key.Binding
+		CycleMode      key.Binding
 		ToggleSidebar  key.Binding
 	}
 
@@ -161,6 +165,18 @@ func DefaultKeyMap() KeyMap {
 	km.Editor.HistoryNext = key.NewBinding(
 		key.WithKeys("down"),
 	)
+	km.Editor.PageUp = key.NewBinding(
+		key.WithKeys("pgup"),
+		key.WithHelp("pgup", "previous history entry"),
+	)
+	km.Editor.PageDown = key.NewBinding(
+		key.WithKeys("pgdown"),
+		key.WithHelp("pgdown", "next history entry"),
+	)
+	km.Editor.MoveToEnd = key.NewBinding(
+		key.WithKeys("ctrl+end"),
+		key.WithHelp("ctrl+end", "jump to end of editor"),
+	)
 
 	km.Chat.NewSession = key.NewBinding(
 		key.WithKeys("ctrl+n"),
@@ -221,6 +237,10 @@ func DefaultKeyMap() KeyMap {
 	km.Chat.CycleModel = key.NewBinding(
 		key.WithKeys("f2"),
 		key.WithHelp("f2", "cycle model"),
+	)
+	km.Chat.CycleMode = key.NewBinding(
+		key.WithKeys("shift+tab"),
+		key.WithHelp("shift+tab", "cycle mode"),
 	)
 	km.Chat.ToggleSidebar = key.NewBinding(
 		key.WithKeys("ctrl+b"),

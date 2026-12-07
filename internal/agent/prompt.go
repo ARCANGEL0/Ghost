@@ -21,6 +21,7 @@ var planPromptTmpl []byte
 //go:embed templates/ghost_engineering.md.tpl
 var ghostEngineeringPrompt []byte
 
+//go:embed templates/initialize.md.tpl
 var initializePromptTmpl []byte
 
 func coderPrompt(opts ...prompt.Option) (*prompt.Prompt, error) {

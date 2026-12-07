@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"regexp"
 	"strconv"
@@ -54,6 +55,7 @@ const (
 	largeContextWindowThreshold = 200_000
 	largeContextWindowBuffer    = 20_000
 	smallContextWindowRatio     = 0.2
+	maxProviderRetries          = 10
 )
 
 var userAgent = fmt.Sprintf("Charm-Ghost/%s (https://charm.land/Ghost)", version.Version)
@@ -222,8 +224,13 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy
 		agentTools[len(agentTools)-1].SetProviderOptions(a.getCacheControlOptions())
 	}
 
+	retryModel := &automaticRetryModel{
+		LanguageModel: largeModel.Model,
+		maxRetries:    maxProviderRetries,
+		cooldown:      providerRetryCooldown,
+	}
 	agent := fantasy.NewAgent(
-		largeModel.Model,
+		retryModel,
 		fantasy.WithSystemPrompt(systemPrompt),
 		fantasy.WithTools(agentTools...),
 		fantasy.WithUserAgent(userAgent),
@@ -278,12 +285,58 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy
 
 	var currentAssistant *message.Message
 	var shouldSummarize bool
+	retryStatusActive := false
+	retryMessageID := ""
+	noRetries := 0
+	clearRetryStatus := func() {
+		if !retryStatusActive || a.notify == nil {
+			return
+		}
+		retryStatusActive = false
+		a.notify.Publish(pubsub.CreatedEvent, notify.Notification{
+			SessionID: call.SessionID,
+			MessageID: retryMessageID,
+			Type:      notify.TypeAgentRetryClear,
+		})
+		retryMessageID = ""
+	}
+	retryModel.onRetry = func(err error, retryCount int, delay time.Duration) {
+		a.runs.retry(call.RunID)
+		if a.notify == nil || currentAssistant == nil {
+			return
+		}
+		retryTitle := "Provider Error"
+		retryDetails := "request failed"
+		if err != nil && strings.TrimSpace(err.Error()) != "" {
+			retryDetails = strings.TrimSpace(err.Error())
+		}
+		var providerErr *fantasy.ProviderError
+		if errors.As(err, &providerErr) {
+			retryTitle = cmp.Or(stringext.Capitalize(providerErr.Title), stringext.Capitalize(http.StatusText(providerErr.StatusCode)), retryTitle)
+			if strings.TrimSpace(providerErr.Message) != "" {
+				retryDetails = strings.TrimSpace(providerErr.Message)
+			}
+		}
+		retryStatusActive = true
+		retryMessageID = currentAssistant.ID
+		a.notify.Publish(pubsub.CreatedEvent, notify.Notification{
+			SessionID:    call.SessionID,
+			MessageID:    retryMessageID,
+			Type:         notify.TypeAgentRetry,
+			RetryTitle:   retryTitle,
+			RetryDetails: retryDetails,
+			RetryAttempt: retryCount,
+			RetryMax:     maxProviderRetries,
+			RetryDelay:   delay,
+		})
+	}
 	result, err := agent.Stream(genCtx, fantasy.AgentStreamCall{
 		Prompt:           message.PromptWithTextAttachments(call.Prompt, call.Attachments),
 		Files:            files,
 		Messages:         history,
 		ProviderOptions:  call.ProviderOptions,
 		MaxOutputTokens:  &call.MaxOutputTokens,
+		MaxRetries:       &noRetries,
 		TopP:             call.TopP,
 		Temperature:      call.Temperature,
 		PresencePenalty:  call.PresencePenalty,
@@ -353,6 +406,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy
 			currentAssistant = &assistantMsg
 			return callContext, prepared, err
 		},
+		OnChunk: func(_ fantasy.StreamPart) error {
+			clearRetryStatus()
+			return nil
+		},
 		OnReasoningStart: func(id string, reasoning fantasy.ReasoningContent) error {
 			currentAssistant.AppendReasoningContent(reasoning.Text)
 			return a.messages.Update(genCtx, *currentAssistant)
@@ -403,9 +460,6 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy
 			// Use parent ctx instead of genCtx to ensure the update succeeds
 			// even if the request is canceled mid-stream
 			return a.messages.Update(ctx, *currentAssistant)
-		},
-		OnRetry: func(err *fantasy.ProviderError, delay time.Duration) {
-			a.runs.retry(call.RunID)
 		},
 		OnToolCall: func(tc fantasy.ToolCallContent) error {
 			a.runs.toolCall(call.RunID)
@@ -490,6 +544,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy
 		},
 	})
 
+	clearRetryStatus()
 	a.eventPromptResponded(call.SessionID, time.Since(startTime).Truncate(time.Second))
 
 	if err != nil {

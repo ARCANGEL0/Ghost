@@ -78,6 +78,7 @@ type Coordinator interface {
 	CancelAll()
 	SetPaneController(PaneController)
 	UpdateModels(ctx context.Context) error
+	ApplyMode(ctx context.Context) error
 	IsSessionBusy(sessionID string) bool
 	IsBusy() bool
 	QueuedPrompts(sessionID string) int
@@ -1381,6 +1382,48 @@ func (c *coordinator) UpdateModels(ctx context.Context) error {
 	if !ok {
 		return errCoderAgentNotConfigured
 	}
+
+	tools, err := c.buildTools(ctx, agentCfg)
+	if err != nil {
+		return err
+	}
+	c.currentAgent.SetTools(tools)
+	return nil
+}
+
+// ApplyMode rebuilds the current agent's system prompt and tool set so that
+// live mode switches (Plan, Action, Full auto) take effect immediately. The
+// mode itself is read from the config store's plan_mode flag and the
+// permission service's skip flag.
+func (c *coordinator) ApplyMode(ctx context.Context) error {
+	if c.currentAgent == nil {
+		return nil
+	}
+
+	agentCfg, ok := c.cfg.Config().Agents[config.AgentCoder]
+	if !ok {
+		return errCoderAgentNotConfigured
+	}
+
+	var sysPrompt *prompt.Prompt
+	var err error
+	if c.cfg.Config().Options.TUI != nil && c.cfg.Config().Options.TUI.PlanMode {
+		sysPrompt, err = planPrompt(prompt.WithWorkingDir(c.cfg.WorkingDir()))
+	} else {
+		sysPrompt, err = coderPrompt(prompt.WithWorkingDir(c.cfg.WorkingDir()))
+	}
+	if err != nil {
+		return err
+	}
+
+	model := c.currentAgent.Model()
+	systemPrompt, err := sysPrompt.Build(ctx, model.Model.Provider(), model.Model.Model(), c.cfg)
+	if err != nil {
+		return err
+	}
+	systemPrompt += "\n\n" + strings.TrimSpace(string(ghostEngineeringPrompt))
+	systemPrompt += SelfHealingPrompt
+	c.currentAgent.SetSystemPrompt(systemPrompt)
 
 	tools, err := c.buildTools(ctx, agentCfg)
 	if err != nil {

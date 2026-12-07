@@ -128,7 +128,10 @@ func (r *hookRunner) run(ctx context.Context, input hookInput) (hookDecision, er
 			if message == "" {
 				message = err.Error()
 			}
-			return hookDecision{}, fmt.Errorf("%s hook failed: %s", input.Event, message)
+			return hookDecision{}, fmt.Errorf(
+				"%s hook failed: %s (check the command in options.hooks in Ghost.json)",
+				input.Event, message,
+			)
 		}
 
 		var decision hookDecision

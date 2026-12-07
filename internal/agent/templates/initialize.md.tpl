@@ -22,6 +22,13 @@ Analyze this codebase and create/update **{{.Config.Options.InitializeAs}}** to 
 - Important gotchas or non-obvious patterns
 - Any project-specific context from existing rule files
 
+**Architecture overview**:
+
+- Add a concise architecture section to {{.Config.Options.InitializeAs}}
+- Describe the main components, their boundaries, and how data moves between them
+- Include Mermaid diagrams for the component layout and the most important request or data flows when the repository gives you enough evidence
+- Keep diagrams valid and based only on code, configuration, and documentation you inspected
+
 **Format**: Clear markdown sections. Use your judgment on structure based on what you find. Aim for completeness over brevity - include everything an agent would need to know.
 
 **Critical**: Only document what you actually observe. Never invent commands, patterns, or conventions. If you can't find something, don't include it.

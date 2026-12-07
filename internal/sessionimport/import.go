@@ -29,6 +29,8 @@ func Sources() []Source {
 	return []Source{
 		{ID: "claude", Name: "Claude Code"},
 		{ID: "codex", Name: "Codex"},
+		{ID: "cursor", Name: "Cursor CLI"},
+		{ID: "cline", Name: "Cline"},
 		{ID: "opencode", Name: "OpenCode"},
 		{ID: "kilo", Name: "Kilo"},
 		{ID: "file", Name: "Transcript file"},
@@ -72,6 +74,30 @@ func Import(ctx context.Context, source, reference, workingDir string) (Result, 
 		}
 		id := codexSessionID(path, reference)
 		return imported("codex", id, messages), nil
+	case "cursor":
+		session, err := findCursorSession(reference)
+		if err != nil {
+			return Result{}, err
+		}
+		messages, err := cursorFile(session.Path)
+		if err != nil {
+			return Result{}, err
+		}
+		result := imported("cursor", session.ID, messages)
+		if session.Title != "" {
+			result.Title = session.Title
+		}
+		return result, nil
+	case "cline":
+		path, err := findClineSession(reference)
+		if err != nil {
+			return Result{}, err
+		}
+		messages, err := clineFile(path)
+		if err != nil {
+			return Result{}, err
+		}
+		return imported("cline", filepath.Base(filepath.Dir(path)), messages), nil
 	case "opencode", "kilo":
 		return importCLI(ctx, source, reference, workingDir)
 	case "file":

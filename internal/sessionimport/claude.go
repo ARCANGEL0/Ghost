@@ -79,13 +79,8 @@ func claudeFile(path string) ([]Message, error) {
 	reader := bufio.NewScanner(file)
 	reader.Buffer(make([]byte, 64*1024), maxLineBytes)
 	var imported []Message
-	var totalBytes int
 	for reader.Scan() {
 		line := reader.Bytes()
-		totalBytes += len(line)
-		if totalBytes > maxImportBytes {
-			return nil, errors.New("Claude Code session is larger than the import limit")
-		}
 
 		var record claudeRecord
 		if err := json.Unmarshal(line, &record); err != nil || record.IsSidechain || record.IsMeta {

@@ -243,8 +243,10 @@ type UI struct {
 	sidebarLogo string
 
 	// Notification state
-	notifyBackend       notification.Backend
-	notifyWindowFocused bool
+	notifyBackend        notification.Backend
+	notifyWindowFocused  bool
+	retryStatusSessionID string
+	retryStatusMessage   string
 	// custom commands & mcp commands
 	customCommands []commands.CustomCommand
 	mcpPrompts     []commands.MCPPrompt
@@ -365,9 +367,9 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 
 	status := NewStatus(com, ui)
 
-	ui.setEditorPrompt(false)
+	ui.refreshEditorPrompt()
 	ui.randomizePlaceholders()
-	ui.textarea.Placeholder = ui.readyPlaceholder
+	ui.refreshEditorPlaceholder()
 	ui.status = status
 
 	// Initialize compact mode from config
@@ -926,6 +928,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.textarea.MoveToEnd()
 		cmds = append(cmds, m.updateTextareaWithPrevHeight(msg, prevHeight))
 	case util.InfoMsg:
+		m.retryStatusSessionID = ""
+		m.retryStatusMessage = ""
 		m.status.SetInfoMsg(msg)
 		if !msg.Persistent {
 			ttl := msg.TTL
@@ -958,15 +962,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m.focus {
 	case uiFocusMain:
 	case uiFocusEditor:
-		// Textarea placeholder logic
-		if m.isAgentBusy() {
-			m.textarea.Placeholder = m.workingPlaceholder
-		} else {
-			m.textarea.Placeholder = m.readyPlaceholder
-		}
-		if m.com.App.Permissions.SkipRequests() {
-			m.textarea.Placeholder = "Yolo mode!"
-		}
+		m.refreshEditorPlaceholder()
 	}
 
 	// at this point this can only handle [message.Attachment] message, and we
@@ -1361,6 +1357,25 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 		if m.focus == uiFocusEditor {
 			cmds = append(cmds, m.textarea.Focus())
 		}
+	case dialog.ActionPlanApproval:
+		m.dialog.CloseDialog(dialog.PlanApprovalID)
+		switch msg.Choice {
+		case dialog.PlanApprovalProceed:
+			cmds = append(cmds,
+				util.CmdHandler(util.NewInfoMsg("Proceeding with plan")),
+				m.proceedWithPlan("The plan looks good. Proceed with implementing it exactly as described."),
+			)
+		case dialog.PlanApprovalProceedDifferent:
+			cmds = append(cmds,
+				util.CmdHandler(util.NewInfoMsg("Proceeding with plan changes")),
+				m.proceedWithPlan("The plan is mostly good. Proceed with implementing it, but with these changes: "+msg.Instructions),
+			)
+		case dialog.PlanApprovalRejectDifferent:
+			cmds = append(cmds,
+				util.CmdHandler(util.NewInfoMsg("Revising plan")),
+				m.sendMessage(msg.Instructions),
+			)
+		}
 	case dialog.ActionCmd:
 		if msg.Cmd != nil {
 			cmds = append(cmds, msg.Cmd)
@@ -1393,23 +1408,30 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 
 	// Command dialog messages.
 	case dialog.ActionToggleYoloMode:
-		yolo := !m.com.App.Permissions.SkipRequests()
-		m.com.App.Permissions.SetSkipRequests(yolo)
-		m.setEditorPrompt(yolo)
+		var cmd tea.Cmd
+		if m.currentMode() == ModeFullAuto {
+			cmd = m.applyMode(ModeAction)
+		} else {
+			cmd = m.applyMode(ModeFullAuto)
+		}
+		if cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+		m.dialog.CloseDialog(dialog.CommandsID)
+	case dialog.ActionCycleMode:
+		if cmd := m.cycleMode(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionTogglePlanMode:
-		cfg := m.com.Config()
-		if cfg != nil && cfg.Options != nil && cfg.Options.TUI != nil {
-			newVal := !cfg.Options.TUI.PlanMode
-			if err := m.com.Store().SetPlanMode(config.ScopeGlobal, newVal); err != nil {
-				cmds = append(cmds, util.ReportError(err))
-			} else {
-				status := "enabled"
-				if !newVal {
-					status = "disabled"
-				}
-				cmds = append(cmds, util.CmdHandler(util.NewInfoMsg("Plan mode "+status)))
-			}
+		var cmd tea.Cmd
+		if m.currentMode() == ModePlan {
+			cmd = m.applyMode(ModeAction)
+		} else {
+			cmd = m.applyMode(ModePlan)
+		}
+		if cmd != nil {
+			cmds = append(cmds, cmd)
 		}
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionToggleNotifications:
@@ -1459,13 +1481,6 @@ func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
 			break
 		}
 		cmds = append(cmds, m.openEditor(m.textarea.Value()))
-		m.dialog.CloseDialog(dialog.CommandsID)
-	case dialog.ActionOpenOpenCode:
-		if m.isAgentBusy() {
-			cmds = append(cmds, util.ReportWarn("Agent is working, please wait..."))
-			break
-		}
-		cmds = append(cmds, m.openOpenCode(""))
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionToggleCompactMode:
 		cmds = append(cmds, m.toggleCompactMode())
@@ -1877,6 +1892,13 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				m.cycleModel(false)
 				return true
 			}
+		case key.Matches(msg, m.keyMap.Chat.CycleMode):
+			if m.state == uiChat || m.state == uiLanding {
+				if cmd := m.cycleMode(); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+				return true
+			}
 		case key.Matches(msg, m.keyMap.Chat.ToggleSidebar):
 			m.showSidebar = !m.showSidebar
 			m.updateLayoutAndSize()
@@ -1886,7 +1908,16 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	}
 
 	if key.Matches(msg, m.keyMap.Quit) && !m.dialog.ContainsDialog(dialog.QuitID) {
-		// Always handle quit keys first
+		if m.focus == uiFocusEditor && m.textarea.Value() != "" {
+			prevHeight := m.textarea.Height()
+			m.textarea.Reset()
+			m.historyReset()
+			m.closeCompletions()
+			if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			return tea.Batch(cmds...)
+		}
 		if cmd := m.openQuitDialog(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
@@ -2031,6 +2062,19 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				if cmd != nil {
 					cmds = append(cmds, cmd)
 				}
+			case key.Matches(msg, m.keyMap.Editor.PageUp):
+				prevHeight := m.textarea.Height()
+				if m.historyPrev() {
+					cmds = append(cmds, m.updateTextareaWithPrevHeight(nil, prevHeight))
+				}
+			case key.Matches(msg, m.keyMap.Editor.PageDown):
+				prevHeight := m.textarea.Height()
+				if m.historyNext() {
+					cmds = append(cmds, m.updateTextareaWithPrevHeight(nil, prevHeight))
+				}
+			case key.Matches(msg, m.keyMap.Editor.MoveToEnd):
+				m.textarea.MoveToEnd()
+				cmds = append(cmds, m.updateTextarea(nil))
 			case key.Matches(msg, m.keyMap.Editor.Escape):
 				cmd := m.handleHistoryEscape(msg)
 				if cmd != nil {
@@ -2931,16 +2975,6 @@ func (m *UI) openOpenCode(args string) tea.Cmd {
 	})
 }
 
-// setEditorPrompt configures the textarea prompt function based on whether
-// yolo mode is enabled.
-func (m *UI) setEditorPrompt(yolo bool) {
-	if yolo {
-		m.textarea.SetPromptFunc(4, m.yoloPromptFunc)
-		return
-	}
-	m.textarea.SetPromptFunc(4, m.normalPromptFunc)
-}
-
 // normalPromptFunc returns the normal editor prompt style ("  > " on first
 // line, "::: " on subsequent lines).
 func (m *UI) normalPromptFunc(info textarea.PromptInfo) string {
@@ -3781,7 +3815,51 @@ func (m *UI) handlePermissionNotification(notification permission.PermissionNoti
 // notifications using the UI notification backend.
 func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 	switch n.Type {
+	case notify.TypeAgentRetry:
+		if m.session == nil || n.SessionID != m.session.ID || n.MessageID == "" {
+			return nil
+		}
+		item := m.chat.MessageItem(n.MessageID)
+		if item == nil {
+			return nil
+		}
+		assistantItem, ok := item.(*chat.AssistantMessageItem)
+		if !ok {
+			return nil
+		}
+		title := n.RetryTitle
+		if title == "" {
+			title = "Provider Error"
+		}
+		details := n.RetryDetails
+		if details == "" {
+			details = "request failed"
+		}
+		assistantItem.SetRetryStatus(chat.RetryStatus{
+			ErrorTitle:   title,
+			ErrorDetails: details,
+			Attempt:      n.RetryAttempt,
+			MaxAttempts:  n.RetryMax,
+			StartedAt:    time.Now(),
+			RetryAt:      time.Now().Add(n.RetryDelay),
+		})
+		return nil
+	case notify.TypeAgentRetryClear:
+		if m.session == nil || n.SessionID != m.session.ID || n.MessageID == "" {
+			return nil
+		}
+		item := m.chat.MessageItem(n.MessageID)
+		if item == nil {
+			return nil
+		}
+		if assistantItem, ok := item.(*chat.AssistantMessageItem); ok {
+			assistantItem.ClearRetryStatus()
+		}
+		return nil
 	case notify.TypeAgentFinished:
+		if m.shouldOfferPlanApproval(n) {
+			m.dialog.OpenDialog(dialog.NewPlanApproval(m.com))
+		}
 		return m.sendNotification(notification.Notification{
 			Title:   "Ghost is waiting...",
 			Message: fmt.Sprintf("Agent's turn completed in \"%s\"", n.SessionTitle),
@@ -3789,6 +3867,24 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 	default:
 		return nil
 	}
+}
+
+// shouldOfferPlanApproval reports whether the plan approval dialog should open
+// after the agent finishes. It only applies to the active session while Plan
+// mode is enabled.
+func (m *UI) shouldOfferPlanApproval(n notify.Notification) bool {
+	if m.currentMode() != ModePlan {
+		return false
+	}
+	if m.state != uiChat || !m.hasSession() || m.session == nil {
+		return false
+	}
+	if n.SessionID != "" && n.SessionID != m.session.ID {
+		return false
+	}
+	// Avoid stacking the plan prompt on top of another dialog; the user can
+	// revisit the plan once the current dialog is closed.
+	return !m.dialog.HasDialogs()
 }
 
 // newSession clears the current session state and prepares for a new session.
@@ -3948,7 +4044,7 @@ func (m *UI) pasteImageFromClipboard() tea.Msg {
 		}
 	}
 	name := fmt.Sprintf("paste_%d.png", m.pasteIdx())
-	if err == nil {
+	if err == nil && len(imageData) > 0 {
 		return message.Attachment{
 			FilePath: name,
 			FileName: name,
@@ -4373,7 +4469,11 @@ func (m *UI) importExternalSession(source, reference string) tea.Cmd {
 		ctx := context.Background()
 		result, err := sessionimport.Import(ctx, source, reference, m.com.Store().WorkingDir())
 		if err != nil {
-			return util.ReportError(err)()
+			return util.InfoMsg{
+				Type:       util.InfoTypeError,
+				Msg:        err.Error(),
+				Persistent: true,
+			}
 		}
 		name := providerName + ": " + result.Title
 		newSession, err := m.com.App.Sessions.Create(ctx, name)

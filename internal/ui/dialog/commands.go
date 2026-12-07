@@ -2,7 +2,6 @@ package dialog
 
 import (
 	"os"
-	"os/exec"
 	"strings"
 
 	"charm.land/bubbles/v2/help"
@@ -498,9 +497,6 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	if os.Getenv("EDITOR") != "" {
 		commands = append(commands, NewCommandItem(c.com.Styles, "open_external_editor", "Open External Editor", "ctrl+o", ActionExternalEditor{}))
 	}
-	if _, err := exec.LookPath("opencode"); err == nil {
-		commands = append(commands, NewCommandItem(c.com.Styles, "open_opencode", "OpenCode Terminal", "", ActionOpenOpenCode{}))
-	}
 
 	// Add Docker MCP command if available and not already enabled.
 	if !cfg.IsDockerMCPEnabled() && c.dockerMCPAvailable != nil && *c.dockerMCPAvailable {
@@ -536,8 +532,9 @@ func (c *Commands) defaultCommands() []*CommandItem {
 
 	commands = append(commands,
 		NewCommandItem(c.com.Styles, "switch_theme", "Switch Theme", "", ActionOpenDialog{ThemePickerID}),
-		NewCommandItem(c.com.Styles, "toggle_plan_mode", "Toggle Plan Mode", "", ActionTogglePlanMode{}),
-		NewCommandItem(c.com.Styles, "toggle_yolo", "Toggle Yolo Mode", "", ActionToggleYoloMode{}),
+		NewCommandItem(c.com.Styles, "cycle_mode", "Cycle Mode (Plan/Action/Full auto)", "shift+tab", ActionCycleMode{}),
+		NewCommandItem(c.com.Styles, "toggle_plan_mode", "Plan Mode", "", ActionTogglePlanMode{}),
+		NewCommandItem(c.com.Styles, "toggle_yolo", "Full Auto Mode", "", ActionToggleYoloMode{}),
 		NewCommandItem(c.com.Styles, "toggle_help", "Toggle Help", "ctrl+g", ActionToggleHelp{}),
 		NewCommandItem(c.com.Styles, "init", "Initialize Project", "", ActionInitializeProject{}),
 	)

@@ -1,6 +1,8 @@
 # Compiled binaries / build output
 /ghost
 /ghost_test
+/ghost_remote
+/ghost_v2
 *.exe
 *.test
 *.out

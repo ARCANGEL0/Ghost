@@ -51,13 +51,8 @@ func codexFile(path string) ([]Message, error) {
 	reader := bufio.NewScanner(file)
 	reader.Buffer(make([]byte, 64*1024), maxLineBytes)
 	var importedMessages []Message
-	var totalBytes int
 	for reader.Scan() {
 		line := reader.Bytes()
-		totalBytes += len(line)
-		if totalBytes > maxImportBytes {
-			return nil, errors.New("Codex session is larger than the import limit")
-		}
 
 		var record codexRecord
 		if json.Unmarshal(line, &record) != nil {

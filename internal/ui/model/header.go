@@ -141,6 +141,14 @@ func renderHeaderDetails(
 		t.Header.WorkingDir.Render("Active model: ")+t.Header.Percentage.Render(modelName),
 		t.Header.WorkingDir.Render("Provider: ")+t.Header.Percentage.Render(providerName),
 	)
+
+	modeName := "Action mode"
+	if com.Config().Options != nil && com.Config().Options.TUI != nil && com.Config().Options.TUI.PlanMode {
+		modeName = "Plan mode"
+	} else if com.App != nil && com.App.Permissions != nil && com.App.Permissions.SkipRequests() {
+		modeName = "Full auto"
+	}
+	parts = append(parts, t.Header.WorkingDir.Render("Mode: ")+t.Header.Percentage.Render(modeName))
 	contextWindow := int64(0)
 	if model != nil {
 		contextWindow = model.ContextWindow

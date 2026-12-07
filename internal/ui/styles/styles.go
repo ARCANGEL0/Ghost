@@ -152,6 +152,10 @@ type Styles struct {
 	EditorPromptYoloIconBlurred lipgloss.Style
 	EditorPromptYoloDotsFocused lipgloss.Style
 	EditorPromptYoloDotsBlurred lipgloss.Style
+	EditorPromptPlanIconFocused lipgloss.Style
+	EditorPromptPlanIconBlurred lipgloss.Style
+	EditorPromptPlanDotsFocused lipgloss.Style
+	EditorPromptPlanDotsBlurred lipgloss.Style
 
 	// Radio
 	RadioOn  lipgloss.Style
@@ -1186,6 +1190,10 @@ func DefaultStyles(themeName string) Styles {
 	s.EditorPromptYoloIconBlurred = s.EditorPromptYoloIconFocused.Foreground(bgBase).Background(fgMuted)
 	s.EditorPromptYoloDotsFocused = lipgloss.NewStyle().MarginRight(1).Foreground(warning).SetString(":::")
 	s.EditorPromptYoloDotsBlurred = s.EditorPromptYoloDotsFocused.Foreground(fgMuted)
+	s.EditorPromptPlanIconFocused = lipgloss.NewStyle().MarginRight(1).Foreground(fgSubtle).Background(blue).Bold(true).SetString(" ? ")
+	s.EditorPromptPlanIconBlurred = s.EditorPromptPlanIconFocused.Foreground(bgBase).Background(fgMuted)
+	s.EditorPromptPlanDotsFocused = lipgloss.NewStyle().MarginRight(1).Foreground(blue).SetString(":::")
+	s.EditorPromptPlanDotsBlurred = s.EditorPromptPlanDotsFocused.Foreground(fgMuted)
 
 	s.RadioOn = s.HalfMuted.SetString(RadioOn)
 	s.RadioOff = s.HalfMuted.SetString(RadioOff)

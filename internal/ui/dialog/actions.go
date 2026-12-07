@@ -74,8 +74,8 @@ type (
 	ActionToggleThinking              struct{}
 	ActionTogglePills                 struct{}
 	ActionExternalEditor              struct{}
-	ActionOpenOpenCode                struct{}
 	ActionToggleYoloMode              struct{}
+	ActionCycleMode                   struct{}
 	ActionToggleNotifications         struct{}
 	ActionToggleTransparentBackground struct{}
 	ActionInitializeProject           struct{}

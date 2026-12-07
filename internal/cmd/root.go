@@ -314,6 +314,11 @@ func setupApp(cmd *cobra.Command) (*app.App, error) {
 		return nil, err
 	}
 
+	// Kick off the background OpenCode Zen model refresh after startup.
+	// Non-blocking: runs in its own goroutine and honors
+	// Options.DisableProviderAutoUpdate / GHOST_DISABLE_PROVIDER_AUTO_UPDATE.
+	config.RefreshDynamicProvidersInBackground(cfg.Options.DisableProviderAutoUpdate, cfg)
+
 	if shouldEnableMetrics(cfg) {
 		event.Init()
 	}
